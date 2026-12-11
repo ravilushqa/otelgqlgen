@@ -4,89 +4,64 @@ on:
     branches:
       - main
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Path to where test results will be saved.
   TEST_RESULTS: /tmp/test-results
-  # Default minimum version of Go to support.
-  DEFAULT_GO_VERSION: "1.24"
+
+# The Go version is never hard-coded here: jobs use the minimum version from
+# the `go` directive in go.mod, so when a dependency update raises it (as
+# Renovate does with `go get`), CI follows without manual changes.
 jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.DEFAULT_GO_VERSION }}
-      - name: Checkout Repo
-        uses: actions/checkout@v4
-      - name: Setup Environment
-        run: |
-          echo "GOPATH=$(go env GOPATH)" >> $GITHUB_ENV
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
-      - name: Module cache
-        uses: actions/cache@v4
-        env:
-          cache-name: go-mod-cache
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ env.cache-name }}-${{ hashFiles('**/go.sum') }}
-      - name: Tools cache
-        uses: actions/cache@v4
-        env:
-          cache-name: go-tools-cache
-        with:
-          path: ~/.tools
-          key: ${{ runner.os }}-${{ env.cache-name }}-${{ hashFiles('./internal/tools/**') }}
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
       - name: Run linters
         run: make license-check lint
+      - name: Check go.mod files are tidy
+        run: make go-mod-tidy
       - name: Build
-        run: make examples build
+        run: make build examples
       - name: Check clean repository
         run: make check-clean-work-tree
 
   test-race:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.DEFAULT_GO_VERSION }}
-      - name: Checkout Repo
-        uses: actions/checkout@v4
-      - name: Setup Environment
-        run: |
-          echo "GOPATH=$(go env GOPATH)" >> $GITHUB_ENV
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
-      - name: Module cache
-        uses: actions/cache@v4
-        env:
-          cache-name: go-mod-cache
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ env.cache-name }}-${{ hashFiles('**/go.sum') }}
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
       - name: Run tests with race detector
         run: make test-race
 
   test-coverage:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ env.DEFAULT_GO_VERSION }}
-      - name: Checkout Repo
-        uses: actions/checkout@v4
-      - name: Setup Environment
-        run: |
-          echo "GOPATH=$(go env GOPATH)" >> $GITHUB_ENV
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
-      - name: Module cache
-        uses: actions/cache@v4
-        env:
-          cache-name: go-mod-cache
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ env.cache-name }}-${{ hashFiles('**/go.sum') }}
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
       - name: Run coverage tests
         run: |
           make test-coverage
@@ -110,8 +85,11 @@ jobs:
 
   compatibility-test:
     strategy:
+      fail-fast: false
       matrix:
-        go-version: ["1.23", "1.24"]
+        # "go.mod": the minimum supported version, from the go directive.
+        # "stable": the latest Go release.
+        go-version: [go.mod, stable]
         os: [ubuntu-latest, macos-latest, windows-latest]
         # GitHub Actions does not support arm* architectures on default
         # runners. It is possible to acomplish this with a self-hosted runner
@@ -124,24 +102,14 @@ jobs:
             arch: "386"
     runs-on: ${{ matrix.os }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
       - name: Install Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go-version }}
-      - name: Checkout code
-        uses: actions/checkout@v4
-      - name: Setup Environment
-        run: |
-          echo "GOPATH=$(go env GOPATH)" >> $GITHUB_ENV
-          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
-        shell: bash
-      - name: Module cache
-        uses: actions/cache@v4
-        env:
-          cache-name: go-mod-cache
-        with:
-          path: ~/go/pkg/mod
-          key: ${{ runner.os }}-${{ env.cache-name }}-${{ hashFiles('**/go.sum') }}
+          go-version: ${{ matrix.go-version != 'go.mod' && matrix.go-version || '' }}
+          go-version-file: ${{ matrix.go-version == 'go.mod' && 'go.mod' || '' }}
+          cache-dependency-path: "**/go.sum"
       - name: Run tests
         env:
           GOARCH: ${{ matrix.arch }}
