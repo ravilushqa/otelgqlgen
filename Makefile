@@ -15,34 +15,50 @@
 EXAMPLES := ./example
 
 # All directories with go.mod files related to opentelemetry library. Used for building, testing and linting.
-ALL_GO_MOD_DIRS := $(shell find . -type f -name 'go.mod' -exec dirname {} \;)
+ALL_GO_MOD_DIRS := $(shell find . -type f -name 'go.mod' -exec dirname {} \; | sort)
 ALL_COVERAGE_MOD_DIRS := $(shell find . -type f -name 'go.mod' -exec dirname {} \; | egrep -v '^./example' | sort)
 
 GO = go
 TIMEOUT = 60
 
+# golangci-lint runs via `go run pkg@version` instead of a `tool` directive:
+# tool dependencies become requirements in go.mod and leak into the module
+# graph of every consumer of this library. Renovate keeps the version current.
+# renovate: datasource=go depName=github.com/golangci/golangci-lint/v2
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT = $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
 .DEFAULT_GOAL := precommit
 
 .PHONY: precommit ci
-precommit: license-check lint build examples test-default
+precommit: license-check go-mod-tidy lint build examples test-default
 ci: precommit check-clean-work-tree test-coverage
 
+# Workspace
+
+# example/go.mod requires a released version of the library (no replace
+# directive), so every module is consistent on its own and Renovate can
+# update each of them independently. This uncommitted go.work makes local
+# builds, tests and lint of the examples use the library code from this
+# repository instead. Delete it to have it regenerated.
+go.work:
+	$(GO) work init $(ALL_GO_MOD_DIRS)
 
 # Build
 
 .PHONY: examples generate build
-examples:
+examples: go.work
 	@set -e; for dir in $(EXAMPLES); do \
 	  echo "$(GO) build $${dir}/..."; \
 	  (cd "$${dir}" && \
 	   $(GO) build -o ./bin/main .); \
 	done
 
-generate:
+generate: go.work
 	set -e; for dir in $(ALL_GO_MOD_DIRS); do \
 	  echo "$(GO) generate $${dir}/..."; \
 	  (cd "$${dir}" && \
-	    PATH="$(TOOLS):$${PATH}" $(GO) generate ./...); \
+	    $(GO) generate ./...); \
 	done
 
 build: generate
@@ -66,7 +82,7 @@ test-short:   ARGS=-short
 test-verbose: ARGS=-v
 test-race:    ARGS=-race
 $(TEST_TARGETS): test
-test:
+test: go.work
 	@set -e; for dir in $(ALL_GO_MOD_DIRS); do \
 	  echo "$(GO) test -timeout $(TIMEOUT)s $(ARGS) $${dir}/..."; \
 	  (cd "$${dir}" && \
@@ -92,13 +108,24 @@ test-coverage:
 	done; \
 	sed -i.bak -e '2,$$ { /^mode: /d; }' coverage.txt
 
+# Lint
+
 .PHONY: lint
-lint:
+lint: go.work
 	set -e; for dir in $(ALL_GO_MOD_DIRS); do \
 	  echo "golangci-lint in $${dir}"; \
 	  (cd "$${dir}" && \
-	    go tool golangci-lint run --fix && \
-	    go tool golangci-lint run); \
+	    $(GOLANGCI_LINT) run --fix && \
+	    $(GOLANGCI_LINT) run); \
+	done
+
+# Every module must be tidy on its own, as users and Renovate see it,
+# so tidy each go.mod outside of workspace mode.
+.PHONY: go-mod-tidy
+go-mod-tidy:
+	set -e; for dir in $(ALL_GO_MOD_DIRS); do \
+	  echo "$(GO) mod tidy in $${dir}"; \
+	  (cd "$${dir}" && GOWORK=off $(GO) mod tidy); \
 	done
 
 .PHONY: license-check
@@ -118,5 +145,6 @@ check-clean-work-tree:
 	  echo 'Working tree is not clean, did you forget to run "make precommit"?'; \
 	  echo; \
 	  git status; \
+	  git diff; \
 	  exit 1; \
 	fi
